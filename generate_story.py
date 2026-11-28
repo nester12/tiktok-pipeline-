@@ -169,8 +169,19 @@ NARRATION FORMAT:
 - Occasional CAPITAL words are allowed for strong emphasis, but use them rarely.
 - Avoid audiobook language, essay transitions, formal narration, and overly polished written sentences.
 
+THE HOOK (most important - viewers decide in under 2 seconds whether to scroll):
+- The TITLE is shown on screen and read aloud before the story. Write it like a viral Reddit post title, 6-14 words, first person.
+- The title must open a curiosity gap: a concrete, slightly shocking situation with the outcome withheld.
+  Good shapes: "AITA for ...", "My [person] did X at Y, so I did Z", "I found out why my ... and now ...".
+- No vague clickbait ("you won't believe", "crazy story", "storytime"). Be specific.
+- The FIRST sentence of the story must drop the viewer straight into tension (a line of dialogue, a discovery, or a consequence). No background or scene-setting first.
+
+RETENTION:
+- Every 2-3 sentences, add a new question, complication or small reveal so there's always a reason to keep watching.
+- Hold the biggest reveal until the final 15% of the story.
+- The very last sentence must land the twist hard or end on a sharp unresolved line that makes people comment. Never end on a moral, a summary or "anyway".
+
 STORY QUALITY:
-- Open immediately with a specific curiosity hook.
 - Establish the central problem quickly.
 - Escalate through concrete actions and consequences.
 - Plant 2-4 ordinary-looking details that matter later.
@@ -187,7 +198,9 @@ ORIGINALITY:
 OPTIONAL STYLE NOTES:
 {notes[:3000]}
 
-Return ONLY the finished one-paragraph narration. No title, labels, markdown, notes or explanation.
+OUTPUT FORMAT (exactly this, nothing else):
+TITLE: <the hook title>
+STORY: <the finished one-paragraph narration, not repeating the title>
 """.strip()
 
 
@@ -330,17 +343,41 @@ def clean_story(text):
     return " ".join(lines)
 
 
+def parse_story_output(text):
+    """Split model output into (title, story). Falls back gracefully if the
+    model ignores the format."""
+    text = text.strip()
+    if text.startswith("```"):
+        text = text.strip("`").strip()
+    title, story = "", text
+    upper = text.upper()
+    if "TITLE:" in upper and "STORY:" in upper:
+        t_start = upper.index("TITLE:") + len("TITLE:")
+        s_start = upper.index("STORY:")
+        title = text[t_start:s_start].strip()
+        story = text[s_start + len("STORY:"):].strip()
+    story = clean_story(story)
+    title = " ".join(title.split()).strip(' "*')
+    if not title:
+        # Fallback: first sentence becomes the hook.
+        first = story.split(". ")[0]
+        title = " ".join(first.split()[:14]).rstrip(",.;:") + "..."
+    return title, story
+
+
 def main():
     word_target = int(os.environ.get("STORY_WORD_TARGET", "205"))
     niche = select_story_niche()
     prompt = build_prompt(niche, word_target)
-    story = clean_story(generate_story(prompt))
+    title, story = parse_story_output(generate_story(prompt))
 
     if not story:
         raise RuntimeError("Story generation returned no text")
 
     with open(STORY_OUTPUT_FILE, "w", encoding="utf-8") as f:
         f.write(story + "\n")
+    with open("title.txt", "w", encoding="utf-8") as f:
+        f.write(title + "\n")
 
     print(f"Story generated: {len(story.split())} words")
 

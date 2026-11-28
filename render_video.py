@@ -1,47 +1,162 @@
 # -------------------------------------------------------------------
-# High-Visibility TikTok Caption & Video Renderer
+# TikTok renderer: Reddit-style hook card + punchy grouped captions
 # -------------------------------------------------------------------
-import os
 import json
+import os
+
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
-from moviepy.editor import VideoFileClip, AudioFileClip, ImageClip, CompositeVideoClip
+from moviepy.editor import AudioFileClip, CompositeVideoClip, ImageClip, VideoFileClip
 
 BACKGROUND_VIDEO = "background.mp4"
 NARRATION_AUDIO = "narration.wav"
 TIMESTAMPS_JSON = "timestamps.json"
+AUDIO_META_FILE = "audio_meta.json"
 OUTPUT_VIDEO = "final_short.mp4"
 
+W, H = 1080, 1920
+FONT_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+FONT_REG = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+CHANNEL_NAME = os.environ.get("CHANNEL_NAME", "only1_short_story")
 
-def create_caption_image(text, size=(1080, 1920)):
-    """Draws smaller, quick-read TikTok captions onto a transparent canvas."""
-    img = Image.new("RGBA", size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
+# Captions
+WORDS_PER_GROUP = 3          # show a short phrase, highlight the word being spoken
+CAPTION_FONT_SIZE = 84
+CAPTION_Y = 0.50             # centre of screen - where eyes already are
+ACTIVE_COLOR = "#FFE600"
+IDLE_COLOR = "#FFFFFF"
+STROKE = 7
 
-    font_size = 58  # reduced from 82 for faster reading, less screen dominance
+
+def font(path, size):
     try:
-        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", font_size)
+        return ImageFont.truetype(path, size)
     except Exception:
-        font = ImageFont.load_default()
+        return ImageFont.load_default()
 
-    text = text.upper()
-    bbox = draw.textbbox((0, 0), text, font=font)
-    text_w = bbox[2] - bbox[0]
 
-    x = (size[0] - text_w) / 2
-    y = int(size[1] * 0.62)
+def wrap(draw, text, fnt, max_w):
+    lines, line = [], ""
+    for word in text.split():
+        test = f"{line} {word}".strip()
+        if draw.textlength(test, font=fnt) <= max_w:
+            line = test
+        else:
+            if line:
+                lines.append(line)
+            line = word
+    if line:
+        lines.append(line)
+    return lines
 
-    stroke_width = 5
-    stroke_color = "black"
-    text_color = "#FFE600"
 
-    for dx in range(-stroke_width, stroke_width + 1):
-        for dy in range(-stroke_width, stroke_width + 1):
-            if dx * dx + dy * dy <= stroke_width * stroke_width:
-                draw.text((x + dx, y + dy), text, font=font, fill=stroke_color)
+# ---------------------------------------------------------------- hook card
+def create_title_card(title):
+    """A post-style card - the format story viewers instantly recognise."""
+    card_w = 940
+    pad = 44
+    title_font = font(FONT_BOLD, 54)
+    name_font = font(FONT_BOLD, 36)
+    meta_font = font(FONT_REG, 30)
 
-    draw.text((x, y), text, font=font, fill=text_color)
+    probe = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+    lines = wrap(probe, title, title_font, card_w - 2 * pad)
+    line_h = 68
+    header_h = 110
+    footer_h = 80
+    card_h = pad + header_h + len(lines) * line_h + footer_h
+
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    x0 = (W - card_w) // 2
+    y0 = int(H * 0.33) - card_h // 2
+    # soft shadow + card
+    d.rounded_rectangle((x0 + 8, y0 + 12, x0 + card_w + 8, y0 + card_h + 12), 36, fill=(0, 0, 0, 110))
+    d.rounded_rectangle((x0, y0, x0 + card_w, y0 + card_h), 36, fill=(255, 255, 255, 255))
+
+    # header: avatar + channel name + verified-style badge
+    ax, ay = x0 + pad, y0 + pad
+    d.ellipse((ax, ay, ax + 84, ay + 84), fill="#FF4500")
+    d.ellipse((ax + 22, ay + 30, ax + 62, ay + 62), fill="white")
+    d.text((ax + 104, ay + 4), CHANNEL_NAME, font=name_font, fill="#1A1A1B")
+    d.text((ax + 104, ay + 48), "story time", font=meta_font, fill="#7C7C7C")
+
+    ty = y0 + pad + header_h
+    for line in lines:
+        d.text((x0 + pad, ty), line, font=title_font, fill="#1A1A1B")
+        ty += line_h
+
+    fy = ty + 18
+    d.text((x0 + pad, fy), "▲ Vote     ● Comment     ↗ Share", font=meta_font, fill="#7C7C7C")
     return np.array(img)
+
+
+# ---------------------------------------------------------------- captions
+def draw_outlined(draw, xy, text, fnt, fill):
+    x, y = xy
+    for dx in range(-STROKE, STROKE + 1):
+        for dy in range(-STROKE, STROKE + 1):
+            if dx * dx + dy * dy <= STROKE * STROKE:
+                draw.text((x + dx, y + dy), text, font=fnt, fill="black")
+    draw.text((x, y), text, font=fnt, fill=fill)
+
+
+def create_group_image(words, active_idx):
+    """Render a 1-3 word phrase, highlighting the word currently spoken."""
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    fnt = font(FONT_BOLD, CAPTION_FONT_SIZE)
+    words = [w.upper() for w in words]
+
+    # Shrink if a long phrase would overflow the screen.
+    size = CAPTION_FONT_SIZE
+    space = d.textlength(" ", font=fnt)
+    while size > 50:
+        total = sum(d.textlength(w, font=fnt) for w in words) + space * (len(words) - 1)
+        if total <= W - 120:
+            break
+        size -= 6
+        fnt = font(FONT_BOLD, size)
+        space = d.textlength(" ", font=fnt)
+
+    total = sum(d.textlength(w, font=fnt) for w in words) + space * (len(words) - 1)
+    x = (W - total) / 2
+    y = int(H * CAPTION_Y) - size // 2
+    for i, w in enumerate(words):
+        draw_outlined(d, (x, y), w, fnt, ACTIVE_COLOR if i == active_idx else IDLE_COLOR)
+        x += d.textlength(w, font=fnt) + space
+    return np.array(img)
+
+
+def group_words(words):
+    """Split into short phrases, breaking early at sentence punctuation."""
+    groups, cur = [], []
+    for w in words:
+        cur.append(w)
+        if len(cur) >= WORDS_PER_GROUP or w["word"].rstrip().endswith((".", "!", "?", ",", "—")):
+            groups.append(cur)
+            cur = []
+    if cur:
+        groups.append(cur)
+    return groups
+
+
+def clean_word(text):
+    return text.strip().strip('"“”')
+
+
+# ---------------------------------------------------------------- main
+def fit_background(bg_clip, duration):
+    if bg_clip.duration < duration:
+        bg_clip = bg_clip.loop(duration=duration + 1)
+    else:
+        bg_clip = bg_clip.subclip(0, min(bg_clip.duration, duration + 0.5))
+    w, h = bg_clip.size
+    if w / h > W / H:
+        bg_clip = bg_clip.crop(x_center=w / 2, width=int(h * W / H))
+    else:
+        bg_clip = bg_clip.crop(y_center=h / 2, height=int(w * H / W))
+    return bg_clip.resize((W, H))
 
 
 def main():
@@ -49,70 +164,49 @@ def main():
         if not os.path.exists(f):
             raise FileNotFoundError(f"❌ Missing required file: '{f}'. Run generate_audio.py first!")
 
-    print("🎬 Loading assets and preparing video canvas...")
-
     audio_clip = AudioFileClip(NARRATION_AUDIO)
-    audio_duration = audio_clip.duration
+    duration = audio_clip.duration
 
     with open(TIMESTAMPS_JSON, "r", encoding="utf-8") as f:
         word_data = json.load(f)
 
-    bg_clip = VideoFileClip(BACKGROUND_VIDEO)
+    meta = {}
+    if os.path.exists(AUDIO_META_FILE):
+        with open(AUDIO_META_FILE, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+    title = (meta.get("title") or "").strip()
+    title_end = float(meta.get("title_end") or 0.0)
 
-    if bg_clip.duration < audio_duration:
-        bg_clip = bg_clip.loop(duration=audio_duration + 2)
-    else:
-        bg_clip = bg_clip.subclip(0, audio_duration + 0.5)
+    bg_clip = fit_background(VideoFileClip(BACKGROUND_VIDEO), duration)
+    layers = [bg_clip]
 
-    w, h = bg_clip.size
-    target_w, target_h = 1080, 1920
-    aspect_target = target_w / target_h
-    aspect_current = w / h
+    # Hook card on screen from frame 1 until the title has been read.
+    if title and title_end > 0:
+        card_dur = min(title_end + 0.25, duration)
+        card = (ImageClip(create_title_card(title)).set_start(0).set_duration(card_dur)
+                .crossfadeout(0.15))
+        layers.append(card)
+        print(f"🪝 Hook card: '{title}' for {card_dur:.2f}s")
 
-    if aspect_current > aspect_target:
-        new_w = int(h * aspect_target)
-        bg_clip = bg_clip.crop(x_center=w / 2, width=new_w)
-    else:
-        new_h = int(w / aspect_target)
-        bg_clip = bg_clip.crop(y_center=h / 2, height=new_h)
+    story_words = [w for w in word_data if clean_word(w["word"]) and w["start"] >= title_end - 0.05]
+    print(f"🎨 Building captions for {len(story_words)} words...")
+    for group in group_words(story_words):
+        texts = [clean_word(w["word"]) for w in group]
+        for i, w in enumerate(group):
+            start = w["start"]
+            # Stay on screen until the next word starts so there's no flicker.
+            if i + 1 < len(group):
+                end = group[i + 1]["start"]
+            else:
+                end = w["end"] + 0.05
+            end = min(max(end, start + 0.08), duration)
+            layers.append(ImageClip(create_group_image(texts, i))
+                          .set_start(start).set_duration(end - start))
 
-    bg_clip = bg_clip.resize((target_w, target_h))
-
-    print("🎨 Building quick-read caption overlay sequence...")
-    caption_clips = []
-
-    for entry in word_data:
-        word = entry["word"].strip().upper()
-        if not word:
-            continue
-
-        start_t = entry["start"]
-        # Tighter timing: less lingering padding so captions feel snappier
-        end_t = min(entry["end"] + 0.03, audio_duration)
-        duration = max(end_t - start_t, 0.12)
-
-        if duration > 0:
-            cap_img = create_caption_image(word)
-            txt_clip = (ImageClip(cap_img)
-                        .set_start(start_t)
-                        .set_duration(duration)
-                        .set_position(("center", "center")))
-            caption_clips.append(txt_clip)
-
-    print("⚡ Compositing video, voiceover, and captions...")
-    final_clip = CompositeVideoClip([bg_clip] + caption_clips, size=(target_w, target_h))
-    final_clip = final_clip.set_audio(audio_clip).set_duration(audio_duration)
-
-    final_clip.write_videofile(
-        OUTPUT_VIDEO,
-        fps=30,
-        codec="libx264",
-        audio_codec="aac",
-        preset="fast",
-        threads=4
-    )
-
-    print(f"\n🎉 SUCCESS! Rendered with quick-read captions -> '{OUTPUT_VIDEO}'")
+    final = CompositeVideoClip(layers, size=(W, H)).set_audio(audio_clip).set_duration(duration)
+    final.write_videofile(OUTPUT_VIDEO, fps=30, codec="libx264", audio_codec="aac",
+                          preset="fast", threads=4)
+    print(f"\n🎉 Rendered -> '{OUTPUT_VIDEO}'")
 
 
 if __name__ == "__main__":

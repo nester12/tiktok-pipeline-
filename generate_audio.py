@@ -10,18 +10,21 @@ import subprocess
 import numpy as np
 import soundfile as sf
 
-from generate_story import build_prompt, clean_story, generate_story, select_story_niche
+from generate_story import build_prompt, generate_story, parse_story_output, select_story_niche
 
 STORY_FILE = "story.txt"
 RAW_AUDIO_FILE = "narration_raw.wav"
 AUDIO_FILE = "narration.wav"
 JSON_FILE = "timestamps.json"
+TITLE_FILE = "title.txt"
 TARGET_PACE_FILE = "target_pace.json"
+TITLE_PAUSE_MS = 350
 AUDIO_META_FILE = "audio_meta.json"
 
 KOKORO_VOICE = os.environ.get("KOKORO_VOICE", "am_michael")
 KOKORO_LANG = os.environ.get("KOKORO_LANG", "a")
-KOKORO_SPEED = float(os.environ.get("KOKORO_SPEED", "1.0"))
+# Slightly faster narration keeps energy up; most top story accounts run 1.1-1.2x.
+KOKORO_SPEED = float(os.environ.get("KOKORO_SPEED", "1.1"))
 
 TARGET_DURATION = float(os.environ.get("TARGET_DURATION", "60"))
 MIN_DURATION = float(os.environ.get("MIN_DURATION", "50"))
@@ -54,13 +57,13 @@ def get_duration(path):
 def get_target_wpm():
     # Kokoro am_michael at 1.0x measures ~165-171 WPM in the logs; planning for
     # 145 made almost every story overshoot the 60s target.
-    default_wpm = float(os.environ.get("DEFAULT_WPM", "168"))
+    default_wpm = float(os.environ.get("DEFAULT_WPM", str(round(168 * KOKORO_SPEED))))
     if os.path.exists(TARGET_PACE_FILE):
         try:
             with open(TARGET_PACE_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
             candidate = data.get("target_wpm") or data.get("avg_wpm")
-            if candidate and 115 <= float(candidate) <= 175:
+            if candidate and 115 <= float(candidate) <= 210:
                 print(f"🎯 Using learned narration pace: {float(candidate):.0f} WPM")
                 return float(candidate)
         except Exception as exc:
@@ -99,16 +102,11 @@ def prepare_for_tts(text):
     return text.strip()
 
 
-def generate_raw_voiceover(story_text):
-    pipeline = get_pipeline()
-    spoken_text = prepare_for_tts(story_text)
-    print(f"🎙️ Kokoro '{KOKORO_VOICE}' at {KOKORO_SPEED:.2f}x...")
-
-    audio_parts = []
+def _synthesize(pipeline, text, label):
+    parts = []
     pause = np.zeros(int(SAMPLE_RATE * JOIN_PAUSE_MS / 1000), dtype=np.float32)
-
     try:
-        generator = pipeline(spoken_text, voice=KOKORO_VOICE, speed=KOKORO_SPEED)
+        generator = pipeline(prepare_for_tts(text), voice=KOKORO_VOICE, speed=KOKORO_SPEED)
         for index, result in enumerate(generator, start=1):
             audio = getattr(result, "audio", None)
             if audio is None:
@@ -119,19 +117,36 @@ def generate_raw_voiceover(story_text):
             audio = _to_numpy(audio)
             if audio is None or audio.size == 0:
                 continue
-            if audio_parts:
-                audio_parts.append(pause)
-            audio_parts.append(audio)
-            print(f"  ✓ voice segment {index}")
+            if parts:
+                parts.append(pause)
+            parts.append(audio)
+            print(f"  ✓ {label} segment {index}")
     except Exception as exc:
         raise RuntimeError(f"Kokoro failed while generating voice '{KOKORO_VOICE}': {exc}") from exc
+    return parts
+
+
+def generate_raw_voiceover(story_text, title=""):
+    """Narrate the title (shown as the on-screen hook card) then the story.
+    Returns the time in seconds at which the title finishes."""
+    pipeline = get_pipeline()
+    print(f"🎙️ Kokoro '{KOKORO_VOICE}' at {KOKORO_SPEED:.2f}x...")
+
+    audio_parts = []
+    title_end = 0.0
+    if title:
+        audio_parts = _synthesize(pipeline, title, "title")
+        if audio_parts:
+            title_end = sum(len(a) for a in audio_parts) / SAMPLE_RATE
+            audio_parts.append(np.zeros(int(SAMPLE_RATE * TITLE_PAUSE_MS / 1000), dtype=np.float32))
+    audio_parts += _synthesize(pipeline, story_text, "story")
 
     if not audio_parts:
         raise RuntimeError("Kokoro returned no usable voice audio.")
 
     full_audio = np.concatenate(audio_parts)
     sf.write(RAW_AUDIO_FILE, full_audio, SAMPLE_RATE)
-    return get_duration(RAW_AUDIO_FILE)
+    return title_end
 
 
 def master_audio(input_path, output_path):
@@ -148,14 +163,14 @@ def master_audio(input_path, output_path):
         raise RuntimeError(f"FFmpeg failed while mastering narration: {exc.stderr}") from exc
 
 
-def synthesize_naturally(story_text):
-    generate_raw_voiceover(story_text)
+def synthesize_naturally(story_text, title=""):
+    title_end = generate_raw_voiceover(story_text, title)
     master_audio(RAW_AUDIO_FILE, AUDIO_FILE)
     final_duration = get_duration(AUDIO_FILE)
-    word_count = len(story_text.split())
+    word_count = len(story_text.split()) + len(title.split())
     natural_wpm = word_count / max(final_duration, 0.1) * 60
-    print(f"📏 Natural voice: {final_duration:.1f}s | {natural_wpm:.0f} WPM")
-    return final_duration, natural_wpm
+    print(f"📏 Natural voice: {final_duration:.1f}s | {natural_wpm:.0f} WPM | title ends at {title_end:.2f}s")
+    return final_duration, natural_wpm, title_end
 
 
 def generate_word_timestamps(audio_path):
@@ -181,9 +196,11 @@ def generate_word_timestamps(audio_path):
     print(f"✅ Created {len(timestamps)} word timestamps.")
 
 
-def save_audio_meta(story_text, duration, measured_wpm):
+def save_audio_meta(story_text, duration, measured_wpm, title="", title_end=0.0):
     with open(AUDIO_META_FILE, "w", encoding="utf-8") as f:
         json.dump({
+            "title": title,
+            "title_end": round(title_end, 3),
             "duration_seconds": round(duration, 2),
             "word_count": len(story_text.split()),
             "measured_wpm": round(measured_wpm, 1),
@@ -197,9 +214,12 @@ def save_audio_meta(story_text, duration, measured_wpm):
 def main():
     ensure_ffmpeg()
     target_wpm = get_target_wpm()
-    base_word_target = max(45, int(round(target_wpm * TARGET_DURATION / 60)))
+    # Leave ~4s of the target for the spoken title card.
+    base_word_target = max(45, int(round(target_wpm * (TARGET_DURATION - 4) / 60)))
 
     story_text = None
+    title = ""
+    title_end = 0.0
     duration = None
     measured_wpm = None
 
@@ -216,11 +236,14 @@ def main():
         if attempt == 1:
             niche = select_story_niche()
         prompt = build_prompt(niche, word_target)
-        story_text = clean_story(generate_story(prompt))
+        title, story_text = parse_story_output(generate_story(prompt))
+        print(f"🪝 Hook title: {title}")
         with open(STORY_FILE, "w", encoding="utf-8") as f:
             f.write(story_text)
+        with open(TITLE_FILE, "w", encoding="utf-8") as f:
+            f.write(title)
 
-        duration, measured_wpm = synthesize_naturally(story_text)
+        duration, measured_wpm, title_end = synthesize_naturally(story_text, title)
         print(f"⏱️ Final audio duration: {duration:.1f}s")
 
         if MIN_DURATION <= duration <= MAX_SINGLE_DURATION:
@@ -234,7 +257,7 @@ def main():
         print("⚠️ Using the final natural narration after retry limit.")
 
     generate_word_timestamps(AUDIO_FILE)
-    save_audio_meta(story_text, duration, measured_wpm)
+    save_audio_meta(story_text, duration, measured_wpm, title, title_end)
     print(f"✅ Finished: {len(story_text.split())} words | {duration:.1f}s | voice={KOKORO_VOICE}")
 
 
