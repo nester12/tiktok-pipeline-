@@ -10,7 +10,7 @@ import subprocess
 import numpy as np
 import soundfile as sf
 
-from generate_story import build_prompt, generate_story, select_story_niche
+from generate_story import build_prompt, clean_story, generate_story, select_story_niche
 
 STORY_FILE = "story.txt"
 RAW_AUDIO_FILE = "narration_raw.wav"
@@ -52,7 +52,9 @@ def get_duration(path):
 
 
 def get_target_wpm():
-    default_wpm = 145.0
+    # Kokoro am_michael at 1.0x measures ~165-171 WPM in the logs; planning for
+    # 145 made almost every story overshoot the 60s target.
+    default_wpm = float(os.environ.get("DEFAULT_WPM", "168"))
     if os.path.exists(TARGET_PACE_FILE):
         try:
             with open(TARGET_PACE_FILE, "r", encoding="utf-8") as f:
@@ -211,9 +213,10 @@ def main():
             word_target = max(lower_bound, min(upper_bound, word_target))
 
         print(f"\n🔁 Story/audio attempt {attempt}/{MAX_STORY_RETRIES} — target {word_target} words")
-        niche = select_story_niche()
+        if attempt == 1:
+            niche = select_story_niche()
         prompt = build_prompt(niche, word_target)
-        story_text = generate_story(prompt)
+        story_text = clean_story(generate_story(prompt))
         with open(STORY_FILE, "w", encoding="utf-8") as f:
             f.write(story_text)
 

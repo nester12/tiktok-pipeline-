@@ -13,8 +13,11 @@ STYLE_NOTES_FILE = "style_notes.txt"
 GEMINI_MODEL = os.environ.get("GEMINI_STORY_MODEL", "gemini-2.5-flash")
 GROQ_MODEL = os.environ.get("GROQ_STORY_MODEL", "openai/gpt-oss-120b")
 GROQ_FALLBACK_MODEL = os.environ.get("GROQ_STORY_FALLBACK_MODEL", "openai/gpt-oss-20b")
-REQUEST_TIMEOUT = 90
-GEMINI_RETRIES = 3
+REQUEST_TIMEOUT = 45
+GEMINI_RETRIES = 2
+# Groq has been the provider that actually answers (Gemini 503s most days),
+# so it goes first. Override with STORY_PROVIDER_ORDER="gemini,groq".
+PROVIDER_ORDER = [p.strip().lower() for p in os.environ.get("STORY_PROVIDER_ORDER", "groq,gemini").split(",") if p.strip()]
 GROQ_RETRIES = 2
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 
@@ -29,7 +32,28 @@ STORY_NICHES = [
     "a friend group falling apart over one secret",
     "a money dispute that exposes a family secret",
     "a stranger's small action that turns out to matter much more",
+    "a wedding where the speech reveals too much",
+    "an inheritance that comes with a strange condition",
+    "a babysitting job where the kids know something the parents don't",
+    "a landlord who keeps entering the apartment uninvited",
+    "a group chat message sent to the wrong person",
+    "a coworker taking credit until one email proves otherwise",
+    "a sibling who has been secretly living a double life",
+    "a first date that turns out to be connected to the narrator's past",
+    "a lost item returned with a note that changes everything",
+    "a holiday dinner where one gift exposes a lie",
+    "a partner's 'business trip' that doesn't add up",
+    "a new neighbor who seems to know too much about the narrator",
+    "a DNA test result that rewrites family history",
+    "a best friend's engagement built on a secret",
+    "a job interview where the interviewer is someone from the narrator's past",
+    "a parent who has been quietly paying off someone's debt",
+    "a school reunion where an old rumor finally gets answered",
+    "a delivery driver who notices something everyone else missed",
+    "a house sale that uncovers something hidden in the walls",
+    "a petty HOA rule war that ends in an unexpected win",
 ]
+RECENT_TOPIC_LIMIT = 12
 
 
 def load_json(path, default):
@@ -54,7 +78,7 @@ def load_style_notes():
 
 def load_recent_topics():
     data = load_json(RECENT_TOPICS_FILE, [])
-    return [str(x).strip() for x in data if str(x).strip()][-12:] if isinstance(data, list) else []
+    return [str(x).strip() for x in data if str(x).strip()][-RECENT_TOPIC_LIMIT:] if isinstance(data, list) else []
 
 
 def remember_topic(topic):
@@ -62,7 +86,7 @@ def remember_topic(topic):
     recent.append(topic)
     try:
         with open(RECENT_TOPICS_FILE, "w", encoding="utf-8") as f:
-            json.dump(recent[-12:], f, indent=2, ensure_ascii=False)
+            json.dump(recent[-RECENT_TOPIC_LIMIT:], f, indent=2, ensure_ascii=False)
     except Exception as exc:
         print(f"Could not save recent topic history: {exc}")
 
@@ -278,22 +302,22 @@ def generate_story(prompt):
     groq_key = os.environ.get("GROQ_API_KEY", "").strip()
     errors = []
 
-    if gemini_key:
-        try:
-            print(f"Generating story with Gemini ({GEMINI_MODEL})...")
-            return generate_with_gemini(gemini_key, prompt)
-        except Exception as exc:
-            errors.append(str(exc))
-            print(f"Gemini generation failed: {exc}")
-
-    if groq_key:
-        for model in [GROQ_MODEL, GROQ_FALLBACK_MODEL]:
+    for provider in PROVIDER_ORDER:
+        if provider == "groq" and groq_key:
+            for model in [GROQ_MODEL, GROQ_FALLBACK_MODEL]:
+                try:
+                    print(f"Generating story with Groq ({model})...")
+                    return generate_with_groq_model(groq_key, prompt, model)
+                except Exception as exc:
+                    errors.append(str(exc))
+                    print(f"Groq generation failed: {exc}")
+        elif provider == "gemini" and gemini_key:
             try:
-                print(f"Generating story with Groq ({model})...")
-                return generate_with_groq_model(groq_key, prompt, model)
+                print(f"Generating story with Gemini ({GEMINI_MODEL})...")
+                return generate_with_gemini(gemini_key, prompt)
             except Exception as exc:
                 errors.append(str(exc))
-                print(f"Groq generation failed: {exc}")
+                print(f"Gemini generation failed: {exc}")
 
     raise RuntimeError("All story generation providers failed: " + " | ".join(errors))
 

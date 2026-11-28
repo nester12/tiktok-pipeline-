@@ -20,12 +20,17 @@ SOURCE_FILE_IDS = [
     "1EIOebyFi2HyI2pWgDGBZ5v0g4CnaGJL6",
 ]
 
-SOURCE_FILE = "bg_source.mp4"
+CACHE_DIR = "bg_cache"  # persisted between videos (and between days via actions/cache)
+BAD_SOURCES_FILE = os.path.join(CACHE_DIR, "bad_sources.json")
 OUTPUT_FILE = "background.mp4"
 HISTORY_FILE = "recent_backgrounds.json"
+NARRATION_AUDIO = "narration.wav"
 
-TARGET_DURATION = 130
-WINDOW_STEP = 20
+# Background only needs to be as long as the narration (+ a small margin).
+# Falls back to 75s if the narration has not been generated yet.
+DEFAULT_DURATION = 75
+DURATION_MARGIN = 1.5
+WINDOW_STEP = 8
 SAMPLE_FPS = 2
 RECENT_SOURCE_LIMIT = 3
 TOP_SEGMENTS_TO_CONSIDER = 4
@@ -92,10 +97,46 @@ def remember_range(file_id, start, duration):
     print(f"🧠 Remembered source {file_id} at t={start:.0f}s-{start + duration:.0f}s.")
 
 
-def download_source_video(file_id):
+def cache_path(file_id):
+    return os.path.join(CACHE_DIR, f"{file_id}.mp4")
+
+
+def load_bad_sources():
+    try:
+        with open(BAD_SOURCES_FILE, "r", encoding="utf-8") as f:
+            return set(json.load(f))
+    except Exception:
+        return set()
+
+
+def mark_bad_source(file_id):
+    bad = load_bad_sources()
+    bad.add(file_id)
+    with open(BAD_SOURCES_FILE, "w", encoding="utf-8") as f:
+        json.dump(sorted(bad), f)
+
+
+def describe_bad_download(path):
+    """Explain why a 'video' isn't a video - usually Drive sent an HTML page."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            head = f.read(4000).decode("utf-8", "ignore").lower()
+    except Exception:
+        return "no file was written"
+    if "<html" in head:
+        if "quota" in head or "too many users" in head:
+            return f"Google Drive download quota exceeded ({size} bytes of HTML)"
+        if "sign in" in head or "accounts.google.com" in head or "access" in head:
+            return f"file is not shared as 'Anyone with the link' ({size} bytes of HTML)"
+        return f"Google Drive returned an HTML page instead of the video ({size} bytes)"
+    return f"file is not a readable video ({size} bytes)"
+
+
+def download_source_video(file_id, dest):
     print(f"⬇️ Downloading source footage (file id: {file_id})...")
     subprocess.run(
-        ["gdown", f"https://drive.google.com/uc?id={file_id}", "-O", SOURCE_FILE],
+        ["gdown", f"https://drive.google.com/uc?id={file_id}", "-O", dest],
         check=True,
     )
 
@@ -114,29 +155,72 @@ def is_valid_video(path):
 
 def build_source_order():
     recent = load_history()["recent_sources"]
-    fresh = [s for s in SOURCE_FILE_IDS if s not in recent]
-    old = [s for s in SOURCE_FILE_IDS if s in recent]
+    bad = load_bad_sources()
+    usable = [s for s in SOURCE_FILE_IDS if s not in bad]
+    if not usable:
+        print("⚠️ Every source failed earlier this run; trying them all again as a last resort.")
+        usable, bad = list(SOURCE_FILE_IDS), set()
+    if bad:
+        print(f"⏭️ Skipping {len(bad)} source(s) that already failed this run: {sorted(bad)}")
+    fresh = [s for s in usable if s not in recent]
+    old = [s for s in usable if s in recent]
     random.shuffle(fresh)
     random.shuffle(old)
     print(f"🎞️ Background pool: {len(fresh)} preferred, {len(old)} recently used.")
     return fresh + old
 
 
+def get_source(file_id):
+    """Return a local path for a source, using the cache when possible."""
+    path = cache_path(file_id)
+    if os.path.exists(path) and is_valid_video(path):
+        print(f"📦 Using cached source {file_id}")
+        return path
+    for attempt in range(1, 3):
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+            download_source_video(file_id, path)
+            if is_valid_video(path):
+                print(f"✅ Valid download confirmed (file id: {file_id})")
+                return path
+            reason = describe_bad_download(path)
+            print(f"⚠️ {file_id}: {reason} (attempt {attempt}/2).")
+            if "html" in reason.lower() and "quota" not in reason.lower():
+                break  # permission problems won't fix themselves on retry
+        except Exception as exc:
+            print(f"⚠️ Download failed (attempt {attempt}/2): {exc}")
+    if os.path.exists(path):
+        os.remove(path)
+    mark_bad_source(file_id)
+    return None
+
+
 def download_valid_source():
+    os.makedirs(CACHE_DIR, exist_ok=True)
     for file_id in build_source_order():
-        for attempt in range(1, 3):
-            try:
-                if os.path.exists(SOURCE_FILE):
-                    os.remove(SOURCE_FILE)
-                download_source_video(file_id)
-                if is_valid_video(SOURCE_FILE):
-                    print(f"✅ Valid download confirmed (file id: {file_id})")
-                    remember_source(file_id)
-                    return file_id
-                print(f"⚠️ Downloaded file failed validation (attempt {attempt}/2).")
-            except Exception as exc:
-                print(f"⚠️ Download failed (attempt {attempt}/2): {exc}")
+        path = get_source(file_id)
+        if path:
+            remember_source(file_id)
+            return file_id, path
     raise RuntimeError("❌ None of the source videos could be downloaded successfully.")
+
+
+def get_needed_duration():
+    override = os.environ.get("BG_DURATION")
+    if override:
+        return float(override)
+    if os.path.exists(NARRATION_AUDIO):
+        try:
+            result = subprocess.run(
+                ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                 "-of", "default=noprint_wrappers=1:nokey=1", NARRATION_AUDIO],
+                capture_output=True, text=True, timeout=30,
+            )
+            return float(result.stdout.strip()) + DURATION_MARGIN
+        except Exception:
+            pass
+    return DEFAULT_DURATION
 
 
 def score_motion(video_path, start, duration):
@@ -215,24 +299,30 @@ def choose_dynamic_segment(video_path, file_id, total_duration, segment_duration
 
 
 def main():
-    selected_source = download_valid_source()
-    clip = VideoFileClip(SOURCE_FILE)
+    selected_source, source_path = download_valid_source()
+    clip = VideoFileClip(source_path)
     total_duration = clip.duration
-    print(f"📼 Source video duration: {total_duration:.1f}s")
+    needed = get_needed_duration()
+    print(f"📼 Source video duration: {total_duration:.1f}s | background needed: {needed:.1f}s")
 
-    if total_duration <= TARGET_DURATION:
+    if total_duration <= needed:
         start = 0.0
         segment = clip
     else:
-        start = choose_dynamic_segment(
-            SOURCE_FILE, selected_source, total_duration, TARGET_DURATION
-        )
-        segment = clip.subclip(start, start + TARGET_DURATION)
+        start = choose_dynamic_segment(source_path, selected_source, total_duration, needed)
+        # Small random nudge so even a recycled window never starts on the same frame.
+        start = min(max(start + random.uniform(-3, 3), 0.0), total_duration - needed)
+        segment = clip.subclip(start, start + needed)
+
+    if random.random() < 0.5:
+        from moviepy.video.fx.all import mirror_x
+        segment = segment.fx(mirror_x)
+        print("🪞 Mirrored background horizontally for extra variety.")
 
     segment.write_videofile(
         OUTPUT_FILE, fps=30, codec="libx264", audio=False, preset="fast"
     )
-    remember_range(selected_source, start, min(TARGET_DURATION, total_duration))
+    remember_range(selected_source, start, min(needed, total_duration))
     clip.close()
     print(f"✅ Background saved from source {selected_source}, starting at t={start:.0f}s.")
 
