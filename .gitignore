@@ -5,3 +5,5 @@ timestamps.json
 __pycache__/
 *.pyc
 .DS_Store
+bg_cache/
+title.txt

@@ -6,6 +6,15 @@ import requests
 
 BUFFER_API_URL = "https://api.buffer.com"
 STORY_FILE = "story.txt"
+TITLE_FILE = "title.txt"
+# A question at the end of the caption invites comments, which TikTok weighs heavily.
+COMMENT_PROMPTS = [
+    "What would you have done?",
+    "Who was actually wrong here?",
+    "Would you have forgiven them?",
+    "Be honest... was I wrong?",
+    "What would you do next?",
+]
 TRENDING_HASHTAGS_FILE = "trending_hashtags.json"
 ATTRIBUTION = "Background footage by GameplaysForFree, licensed under CC BY 4.0"
 DEFAULT_HASHTAGS = ["storytime", "redditstories", "fyp"]
@@ -33,12 +42,18 @@ def build_hashtags():
 
 
 def build_caption():
-    hook = "You won't believe what happened to me..."
-    if os.path.exists(STORY_FILE):
+    hook = ""
+    if os.path.exists(TITLE_FILE):
+        with open(TITLE_FILE, "r", encoding="utf-8") as f:
+            hook = f.read().strip()
+    if hook:
+        hook = f"{hook} {random.choice(COMMENT_PROMPTS)}"
+    elif os.path.exists(STORY_FILE):
         with open(STORY_FILE, "r", encoding="utf-8") as f:
             text = f.read().strip()
         if text:
             hook = " ".join(text.split()[:MAX_HOOK_WORDS]).rstrip(",.;:") + "..."
+    hook = hook or "Storytime..."
     caption = f"{hook} {build_hashtags()}\n\n{ATTRIBUTION}"
     return caption if len(caption) <= MAX_CAPTION_LENGTH else caption[:MAX_CAPTION_LENGTH - 3] + "..."
 
