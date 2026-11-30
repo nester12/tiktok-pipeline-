@@ -1,13 +1,19 @@
 # -------------------------------------------------------------------
-# Generate TTS Voiceover (Kokoro)
+# Generate TTS Voiceover
+# Order: Gemini TTS -> Inworld TTS -> Kokoro (local, always available)
 # -------------------------------------------------------------------
 
+import base64
+import io
 import json
 import os
+import re
 import shutil
 import subprocess
+import time
 
 import numpy as np
+import requests
 import soundfile as sf
 
 from generate_story import build_prompt, generate_story, parse_story_output, select_story_niche
@@ -25,6 +31,36 @@ KOKORO_VOICE = os.environ.get("KOKORO_VOICE", "am_michael")
 KOKORO_LANG = os.environ.get("KOKORO_LANG", "a")
 # Slightly faster narration keeps energy up; most top story accounts run 1.1-1.2x.
 KOKORO_SPEED = float(os.environ.get("KOKORO_SPEED", "1.1"))
+
+# Which voices to try, in order. Kokoro runs locally so it should stay last.
+TTS_PROVIDER_ORDER = [
+    p.strip().lower()
+    for p in os.environ.get("TTS_PROVIDER_ORDER", "gemini,inworld,kokoro").split(",")
+    if p.strip()
+]
+TTS_HTTP_RETRIES = int(os.environ.get("TTS_HTTP_RETRIES", "2"))
+RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+
+# Gemini TTS: the "style" is how the line is performed; the text is read verbatim.
+GEMINI_TTS_MODEL = os.environ.get("GEMINI_TTS_MODEL", "gemini-3.8-flash-tts")
+GEMINI_TTS_VOICE = os.environ.get("GEMINI_TTS_VOICE", "Charon")
+GEMINI_TITLE_STYLE = os.environ.get(
+    "GEMINI_TITLE_STYLE",
+    "an intriguing hook, said like you're leaning in to tell a friend something you can't believe happened",
+)
+GEMINI_STORY_STYLE = os.environ.get(
+    "GEMINI_STORY_STYLE",
+    "a gripping storyteller telling a true story to a friend: conversational and natural, a brisk pace, "
+    "real emotion, building tension towards the twist and letting the reveal land",
+)
+
+# Inworld TTS
+INWORLD_MODEL = os.environ.get("INWORLD_MODEL", "inworld-tts-2")
+INWORLD_VOICE = os.environ.get("INWORLD_VOICE_NAME", "").strip() or "Dennis"
+INWORLD_SPEED = float(os.environ.get("INWORLD_SPEED", "1.1"))
+INWORLD_MAX_CHARS = 1800  # endpoint limit is 2,000; leave headroom
+
+VOICE_USED = {"provider": "kokoro", "voice": KOKORO_VOICE}
 
 TARGET_DURATION = float(os.environ.get("TARGET_DURATION", "60"))
 MIN_DURATION = float(os.environ.get("MIN_DURATION", "50"))
@@ -126,27 +162,209 @@ def _synthesize(pipeline, text, label):
     return parts
 
 
-def generate_raw_voiceover(story_text, title=""):
-    """Narrate the title (shown as the on-screen hook card) then the story.
-    Returns the time in seconds at which the title finishes."""
-    pipeline = get_pipeline()
-    print(f"🎙️ Kokoro '{KOKORO_VOICE}' at {KOKORO_SPEED:.2f}x...")
+# ---------------------------- shared helpers ----------------------------
 
+def _resample(audio, rate):
+    if rate == SAMPLE_RATE or audio.size == 0:
+        return audio
+    new_len = int(round(len(audio) * SAMPLE_RATE / rate))
+    return np.interp(np.linspace(0, len(audio) - 1, new_len), np.arange(len(audio)), audio).astype(np.float32)
+
+
+def _decode_audio_bytes(raw, fallback_rate=SAMPLE_RATE):
+    """Decode WAV (or headerless 16-bit PCM) bytes into float32 mono at SAMPLE_RATE."""
+    if raw[:4] == b"RIFF":
+        audio, rate = sf.read(io.BytesIO(raw), dtype="float32")
+    else:
+        audio = np.frombuffer(raw[: len(raw) // 2 * 2], dtype="<i2").astype(np.float32) / 32768.0
+        rate = fallback_rate
+    if audio.ndim > 1:
+        audio = audio.mean(axis=1)
+    return _resample(np.asarray(audio, dtype=np.float32), rate)
+
+
+def _post_with_retries(name, url, headers, payload, timeout=180):
+    last_error = None
+    for attempt in range(1, TTS_HTTP_RETRIES + 1):
+        try:
+            response = requests.post(url, headers=headers, json=payload, timeout=timeout)
+        except requests.RequestException as exc:
+            last_error = f"network error: {exc}"
+        else:
+            if response.ok:
+                return response.json()
+            last_error = f"HTTP {response.status_code}: {response.text[:300]}"
+            if response.status_code not in RETRYABLE_STATUS:
+                break
+        if attempt < TTS_HTTP_RETRIES:
+            wait = 5 * attempt
+            print(f"  ⚠️ {name} attempt {attempt} failed ({last_error}); retrying in {wait}s")
+            time.sleep(wait)
+    raise RuntimeError(f"{name} failed: {last_error}")
+
+
+def _split_for_limit(text, limit):
+    """Split on sentence boundaries so each request stays under the provider's limit."""
+    if len(text) <= limit:
+        return [text]
+    chunks, current = [], ""
+    for sentence in re.split(r"(?<=[.!?])\s+", text):
+        if current and len(current) + 1 + len(sentence) > limit:
+            chunks.append(current)
+            current = sentence
+        else:
+            current = f"{current} {sentence}".strip()
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+# ---------------------------- Gemini TTS ----------------------------
+
+def _find_audio_b64(node):
+    """The Interactions API nests the audio under steps[].content[].data; search for it."""
+    if isinstance(node, dict):
+        data = node.get("data")
+        if isinstance(data, str) and len(data) > 1000:
+            return data
+        for value in node.values():
+            found = _find_audio_b64(value)
+            if found:
+                return found
+    elif isinstance(node, list):
+        for item in node:
+            found = _find_audio_b64(item)
+            if found:
+                return found
+    return None
+
+
+def _gemini_tts(text, style):
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY is not set")
+    payload = {
+        "model": GEMINI_TTS_MODEL,
+        "input": [{
+            "type": "user_input",
+            "content": [{
+                "type": "text",
+                "text": prepare_for_tts(text),
+                "annotations": [{"type": "speech_metadata", "style": style}],
+            }],
+        }],
+        "response_format": {"type": "audio"},
+        "generation_config": {"speech_config": [{"voice": GEMINI_TTS_VOICE}]},
+    }
+    data = _post_with_retries(
+        "Gemini TTS",
+        "https://generativelanguage.googleapis.com/v1beta/interactions",
+        {"x-goog-api-key": api_key, "Content-Type": "application/json"},
+        payload,
+    )
+    b64 = _find_audio_b64(data)
+    if not b64:
+        raise RuntimeError(f"Gemini TTS returned no audio: {json.dumps(data)[:300]}")
+    return _decode_audio_bytes(base64.b64decode(b64))
+
+
+def synth_gemini(text, label):
+    style = GEMINI_TITLE_STYLE if label == "title" else GEMINI_STORY_STYLE
+    audio = _gemini_tts(text, style)
+    print(f"  ✓ Gemini {label} ({len(audio) / SAMPLE_RATE:.1f}s)")
+    return [audio]
+
+
+# ---------------------------- Inworld TTS ----------------------------
+
+def _inworld_tts(text):
+    api_key = os.environ.get("INWORLD_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("INWORLD_API_KEY is not set")
+    payload = {
+        "text": text,
+        "voiceId": INWORLD_VOICE,
+        "modelId": INWORLD_MODEL,
+        "audioConfig": {
+            "audioEncoding": "WAV",
+            "sampleRateHertz": SAMPLE_RATE,
+            "speakingRate": INWORLD_SPEED,
+        },
+    }
+    data = _post_with_retries(
+        "Inworld TTS",
+        "https://api.inworld.ai/tts/v1/voice",
+        {"Authorization": f"Basic {api_key}", "Content-Type": "application/json"},
+        payload,
+    )
+    b64 = data.get("audioContent")
+    if not b64:
+        raise RuntimeError(f"Inworld TTS returned no audio: {json.dumps(data)[:300]}")
+    return _decode_audio_bytes(base64.b64decode(b64))
+
+
+def synth_inworld(text, label):
+    parts = []
+    pause = np.zeros(int(SAMPLE_RATE * JOIN_PAUSE_MS / 1000), dtype=np.float32)
+    for index, chunk in enumerate(_split_for_limit(prepare_for_tts(text), INWORLD_MAX_CHARS), start=1):
+        if parts:
+            parts.append(pause)
+        parts.append(_inworld_tts(chunk))
+        print(f"  ✓ Inworld {label} part {index}")
+    return parts
+
+
+# ---------------------------- Kokoro (local) ----------------------------
+
+def synth_kokoro(text, label):
+    return _synthesize(get_pipeline(), text, label)
+
+
+PROVIDERS = {
+    "gemini": (synth_gemini, lambda: GEMINI_TTS_VOICE),
+    "inworld": (synth_inworld, lambda: INWORLD_VOICE),
+    "kokoro": (synth_kokoro, lambda: KOKORO_VOICE),
+}
+
+
+def _voiceover_with(synth, story_text, title):
     audio_parts = []
     title_end = 0.0
     if title:
-        audio_parts = _synthesize(pipeline, title, "title")
+        audio_parts = [a for a in synth(title, "title") if a.size]
         if audio_parts:
             title_end = sum(len(a) for a in audio_parts) / SAMPLE_RATE
             audio_parts.append(np.zeros(int(SAMPLE_RATE * TITLE_PAUSE_MS / 1000), dtype=np.float32))
-    audio_parts += _synthesize(pipeline, story_text, "story")
+    story_parts = [a for a in synth(story_text, "story") if a.size]
+    if not story_parts:
+        raise RuntimeError("no usable story audio")
+    return audio_parts + story_parts, title_end
 
-    if not audio_parts:
-        raise RuntimeError("Kokoro returned no usable voice audio.")
 
-    full_audio = np.concatenate(audio_parts)
-    sf.write(RAW_AUDIO_FILE, full_audio, SAMPLE_RATE)
-    return title_end
+def generate_raw_voiceover(story_text, title=""):
+    """Narrate the title (shown as the on-screen hook card) then the story, trying
+    each voice provider in order. Title and story always use the same voice.
+    Returns the time in seconds at which the title finishes."""
+    order = [p for p in TTS_PROVIDER_ORDER if p in PROVIDERS] or ["kokoro"]
+    if "kokoro" not in order:
+        order.append("kokoro")
+
+    errors = []
+    for provider in order:
+        synth, voice_name = PROVIDERS[provider]
+        print(f"🎙️ Trying {provider} voice '{voice_name()}'...")
+        try:
+            audio_parts, title_end = _voiceover_with(synth, story_text, title)
+        except Exception as exc:
+            print(f"⚠️ {provider} failed: {exc}")
+            errors.append(f"{provider}: {exc}")
+            continue
+        sf.write(RAW_AUDIO_FILE, np.concatenate(audio_parts), SAMPLE_RATE)
+        VOICE_USED.update(provider=provider, voice=voice_name())
+        print(f"✅ Narration voice: {provider} ('{voice_name()}')")
+        return title_end
+
+    raise RuntimeError("All voice providers failed:\n" + "\n".join(errors))
 
 
 def master_audio(input_path, output_path):
@@ -204,8 +422,8 @@ def save_audio_meta(story_text, duration, measured_wpm, title="", title_end=0.0)
             "duration_seconds": round(duration, 2),
             "word_count": len(story_text.split()),
             "measured_wpm": round(measured_wpm, 1),
-            "voice": KOKORO_VOICE,
-            "speed": KOKORO_SPEED,
+            "voice_provider": VOICE_USED["provider"],
+            "voice": VOICE_USED["voice"],
             "target_duration": TARGET_DURATION,
             "complete_single_video": duration < 120,
         }, f, indent=2)
@@ -258,7 +476,7 @@ def main():
 
     generate_word_timestamps(AUDIO_FILE)
     save_audio_meta(story_text, duration, measured_wpm, title, title_end)
-    print(f"✅ Finished: {len(story_text.split())} words | {duration:.1f}s | voice={KOKORO_VOICE}")
+    print(f"✅ Finished: {len(story_text.split())} words | {duration:.1f}s | voice={VOICE_USED['provider']}:{VOICE_USED['voice']}")
 
 
 if __name__ == "__main__":
