@@ -1,0 +1,61 @@
+name: review-performance
+
+# Every 2 days: look at how our own posted videos did and update the lessons
+# the story writer follows (performance_notes.txt).
+on:
+  schedule:
+    - cron: '0 10 */2 * *'
+      timezone: 'Europe/London'
+  workflow_dispatch:
+
+concurrency:
+  group: review-performance
+  cancel-in-progress: false
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Review our videos' performance
+        run: python review_performance.py
+        env:
+          SOCIALCRAWL_API_KEY: ${{ secrets.SOCIALCRAWL_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_STORY_MODEL: 'gemini-flash-latest'
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+
+      - name: Commit updated lessons
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add performance_notes.txt performance_report.json 2>/dev/null || true
+          if git diff --cached --quiet; then
+            echo "No new lessons to commit."
+            exit 0
+          fi
+          git commit -m "Update performance review"
+          for attempt in 1 2 3; do
+            git fetch origin main
+            if git rebase origin/main && git push origin HEAD:main; then
+              exit 0
+            fi
+            git rebase --abort 2>/dev/null || true
+            sleep $((attempt * 3))
+          done
+          echo "Could not push the performance review."
+          exit 1
