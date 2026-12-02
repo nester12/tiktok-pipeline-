@@ -9,6 +9,7 @@ STORY_OUTPUT_FILE = "story.txt"
 TREND_SUMMARY_FILE = "trend_summary.json"
 RECENT_TOPICS_FILE = "recent_story_topics.json"
 STYLE_NOTES_FILE = "style_notes.txt"
+PERFORMANCE_NOTES_FILE = "performance_notes.txt"  # written by review_performance.py
 
 GEMINI_MODEL = os.environ.get("GEMINI_STORY_MODEL", "gemini-2.5-flash")
 GROQ_MODEL = os.environ.get("GROQ_STORY_MODEL", "openai/gpt-oss-120b")
@@ -70,6 +71,16 @@ def load_style_notes():
     try:
         if os.path.exists(STYLE_NOTES_FILE):
             with open(STYLE_NOTES_FILE, "r", encoding="utf-8") as f:
+                return f.read().strip()
+    except Exception:
+        pass
+    return ""
+
+
+def load_performance_notes():
+    try:
+        if os.path.exists(PERFORMANCE_NOTES_FILE):
+            with open(PERFORMANCE_NOTES_FILE, "r", encoding="utf-8") as f:
                 return f.read().strip()
     except Exception:
         pass
@@ -143,6 +154,11 @@ def build_prompt(niche, word_target):
     min_words = max(45, int(word_target * 0.90))
     max_words = max(min_words + 12, int(word_target * 1.10))
     notes = load_style_notes()
+    performance = load_performance_notes()
+    performance_section = (
+        "\nLESSONS FROM OUR OWN VIDEOS' VIEWS (follow these; they come from what our audience actually watched):\n"
+        f"{performance[:1600]}\n"
+    ) if performance else ""
 
     return f"""
 Write ONE completely original first-person story for short-form text-to-speech narration.
@@ -197,7 +213,7 @@ ORIGINALITY:
 
 OPTIONAL STYLE NOTES:
 {notes[:3000]}
-
+{performance_section}
 OUTPUT FORMAT (exactly this, nothing else):
 TITLE: <the hook title>
 STORY: <the finished one-paragraph narration, not repeating the title>
