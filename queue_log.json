@@ -1468,5 +1468,29 @@
     "due_at": "2026-12-02T22:00:00.000Z",
     "provider": "buffer",
     "post_id": "6b0f5833c64318af524b9eef"
+  },
+  {
+    "video_url": "https://res.cloudinary.com/k8fxhvmq/video/upload/v1796269443/mxsuyoquf1rovmuboe7h.mp4",
+    "due_at": "2026-12-03T06:57:00.000Z",
+    "provider": "buffer",
+    "post_id": "6b10e5885b599d9ceaa4f536"
+  },
+  {
+    "video_url": "https://res.cloudinary.com/k8fxhvmq/video/upload/v1796270028/c2wz79kexpkbavzfgg0d.mp4",
+    "due_at": "2026-12-03T13:00:00.000Z",
+    "provider": "buffer",
+    "post_id": "6b10e7d3f2ff418fa8a866ed"
+  },
+  {
+    "video_url": "https://res.cloudinary.com/k8fxhvmq/video/upload/v1796270753/oo2hhtulx2ewrpejys0m.mp4",
+    "due_at": "2026-12-03T16:00:00.000Z",
+    "provider": "buffer",
+    "post_id": "6b10eaa829c7a3183cca2fc5"
+  },
+  {
+    "video_url": "https://res.cloudinary.com/k8fxhvmq/video/upload/v1796271241/lp3hr2q1dmwamk6znrvo.mp4",
+    "due_at": "2026-12-03T22:00:00.000Z",
+    "provider": "buffer",
+    "post_id": "6b10ec8ef0f85dd52c53f622"
   }
 ]
