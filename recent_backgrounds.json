@@ -5,22 +5,6 @@
   "recent_ranges": {
     "1KGqdG2TwoTlrlzwmumV_91EJxnZ3T_Yh": [
       {
-        "start": 6.45,
-        "end": 82.3
-      },
-      {
-        "start": 9.21,
-        "end": 86.2
-      },
-      {
-        "start": 5.5,
-        "end": 104.96
-      },
-      {
-        "start": 9.89,
-        "end": 79.79
-      },
-      {
         "start": 21.49,
         "end": 113.06
       },
@@ -35,6 +19,22 @@
       {
         "start": 46.29,
         "end": 119.76
+      },
+      {
+        "start": 13.34,
+        "end": 96.0
+      },
+      {
+        "start": 7.05,
+        "end": 86.04
+      },
+      {
+        "start": 52.07,
+        "end": 120.0
+      },
+      {
+        "start": 48.41,
+        "end": 114.29
       }
     ]
   }
