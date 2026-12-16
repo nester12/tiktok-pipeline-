@@ -414,10 +414,11 @@ def generate_word_timestamps(audio_path):
     print(f"✅ Created {len(timestamps)} word timestamps.")
 
 
-def save_audio_meta(story_text, duration, measured_wpm, title="", title_end=0.0):
+def save_audio_meta(story_text, duration, measured_wpm, title="", title_end=0.0, niche=""):
     with open(AUDIO_META_FILE, "w", encoding="utf-8") as f:
         json.dump({
             "title": title,
+            "niche": niche,
             "title_end": round(title_end, 3),
             "duration_seconds": round(duration, 2),
             "word_count": len(story_text.split()),
@@ -475,7 +476,7 @@ def main():
         print("⚠️ Using the final natural narration after retry limit.")
 
     generate_word_timestamps(AUDIO_FILE)
-    save_audio_meta(story_text, duration, measured_wpm, title, title_end)
+    save_audio_meta(story_text, duration, measured_wpm, title, title_end, niche)
     print(f"✅ Finished: {len(story_text.split())} words | {duration:.1f}s | voice={VOICE_USED['provider']}:{VOICE_USED['voice']}")
 
 

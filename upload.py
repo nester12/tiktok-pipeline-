@@ -23,6 +23,9 @@ MAX_CAPTION_LENGTH = 2200
 MAX_HOOK_WORDS = 18
 PENDING_QUEUE_FILE = "pending_queue.json"
 QUEUE_LOG_FILE = "queue_log.json"
+AUDIO_META_FILE = "audio_meta.json"
+VIDEO_HISTORY_FILE = "video_history.json"
+MAX_VIDEO_HISTORY = 400
 
 
 def build_hashtags():
@@ -56,6 +59,37 @@ def build_caption():
     hook = hook or "Storytime..."
     caption = f"{hook} {build_hashtags()}\n\n{ATTRIBUTION}"
     return caption if len(caption) <= MAX_CAPTION_LENGTH else caption[:MAX_CAPTION_LENGTH - 3] + "..."
+
+
+def log_video_history(video_url, caption, post_id="", scheduled_for=""):
+    """Remember what each queued video was made of, so review_performance.py can
+    match TikTok stats back to the topic, title and voice that produced them."""
+    meta = {}
+    try:
+        with open(AUDIO_META_FILE, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+    except Exception:
+        pass
+    history = []
+    if os.path.exists(VIDEO_HISTORY_FILE):
+        try:
+            with open(VIDEO_HISTORY_FILE, "r", encoding="utf-8") as f:
+                history = json.load(f)
+        except Exception:
+            history = []
+    history.append({
+        "scheduled_for": scheduled_for,
+        "post_id": post_id,
+        "video_url": video_url,
+        "title": meta.get("title", ""),
+        "niche": meta.get("niche", ""),
+        "voice_provider": meta.get("voice_provider", ""),
+        "voice": meta.get("voice", ""),
+        "duration_seconds": meta.get("duration_seconds"),
+        "caption": caption,
+    })
+    with open(VIDEO_HISTORY_FILE, "w", encoding="utf-8") as f:
+        json.dump(history[-MAX_VIDEO_HISTORY:], f, indent=2)
 
 
 def load_pending_queue():
@@ -170,6 +204,10 @@ def main():
     if success:
         print(f"SUCCESS — Buffer queued post {result['post_id']} | status {result['status']} | scheduled for {result['scheduled_for']}")
         log_queued_post(video_url, result["scheduled_for"], result["post_id"])
+        try:
+            log_video_history(video_url, caption, result["post_id"], result["scheduled_for"])
+        except Exception as exc:
+            print(f"Could not update {VIDEO_HISTORY_FILE}: {exc}")
     else:
         print(f"Buffer did not queue the post: {result}")
         save_to_pending_queue(video_url, caption)
