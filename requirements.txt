@@ -1,6 +1,10 @@
 requests
 google-generativeai
 kokoro>=0.9.4
+# torch 2.16.0 (released 2026-12-17/18) removed torch.jit.script, which Kokoro's
+# dependencies still call -> "module 'torch.jit' has no attribute 'script'".
+# 2.15.0 was the last version that worked in the pipeline (2026-12-17).
+torch<2.16
 soundfile
 openai-whisper
 moviepy==1.0.3
