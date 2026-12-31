@@ -5,10 +5,6 @@
   "recent_ranges": {
     "1KGqdG2TwoTlrlzwmumV_91EJxnZ3T_Yh": [
       {
-        "start": 6.74,
-        "end": 91.03
-      },
-      {
         "start": 9.73,
         "end": 97.41
       },
@@ -35,6 +31,10 @@
       {
         "start": 51.45,
         "end": 118.89
+      },
+      {
+        "start": 15.61,
+        "end": 99.79
       }
     ]
   }
