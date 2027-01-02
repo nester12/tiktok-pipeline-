@@ -2,6 +2,9 @@ name: preview-pipeline
 on:
   workflow_dispatch:   # manual trigger only — this never posts to TikTok
 
+permissions:
+  contents: write
+
 jobs:
   generate-and-preview:
     runs-on: ubuntu-latest
@@ -24,8 +27,6 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
-          CLOUDINARY_UPLOAD_PRESET: ${{ secrets.CLOUDINARY_UPLOAD_PRESET }}
           GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
@@ -35,8 +36,6 @@ jobs:
             echo "Missing story provider: set GEMINI_API_KEY or GROQ_API_KEY"
             exit 1
           fi
-          test -n "$CLOUDINARY_CLOUD_NAME" || { echo "Missing CLOUDINARY_CLOUD_NAME"; exit 1; }
-          test -n "$CLOUDINARY_UPLOAD_PRESET" || { echo "Missing CLOUDINARY_UPLOAD_PRESET"; exit 1; }
           test -n "$GMAIL_ADDRESS" || { echo "Missing GMAIL_ADDRESS"; exit 1; }
           test -n "$GMAIL_APP_PASSWORD" || { echo "Missing GMAIL_APP_PASSWORD"; exit 1; }
           test -n "$EMAIL_TO" || { echo "Missing EMAIL_TO"; exit 1; }
@@ -54,12 +53,11 @@ jobs:
       - name: Render video
         run: python render_video.py
 
-      - name: Host video on Cloudinary
+      - name: Host video on GitHub Releases
         id: host_video
-        run: python upload_to_cloudinary.py
+        run: python host_video.py
         env:
-          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
-          CLOUDINARY_UPLOAD_PRESET: ${{ secrets.CLOUDINARY_UPLOAD_PRESET }}
+          GITHUB_TOKEN: ${{ github.token }}
 
       - name: Email video link for review
         run: python email_preview.py

@@ -54,8 +54,7 @@ jobs:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           INWORLD_API_KEY: ${{ secrets.INWORLD_API_KEY }}
           INWORLD_VOICE_NAME: 'Storyteller'
-          CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
-          CLOUDINARY_UPLOAD_PRESET: ${{ secrets.CLOUDINARY_UPLOAD_PRESET }}
+          GITHUB_TOKEN: ${{ github.token }}
           BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
           BUFFER_ACCESS_TOKEN: ${{ secrets.BUFFER_ACCESS_TOKEN }}
           BUFFER_TIKTOK_CHANNEL_ID: ${{ secrets.BUFFER_TIKTOK_CHANNEL_ID }}
@@ -79,8 +78,8 @@ jobs:
             echo "[${video_number}/4] 3/5 Rendering this video"
             python render_video.py
 
-            echo "[${video_number}/4] 4/5 Uploading this video to Cloudinary"
-            python upload_to_cloudinary.py
+            echo "[${video_number}/4] 4/5 Hosting this video on GitHub Releases"
+            python host_video.py
 
             if [ ! -s video_url.txt ]; then
               echo "video_url.txt was not created for video ${video_number}."
